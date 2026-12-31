@@ -2365,3 +2365,265 @@ def test_create_user_preserves_race_value_error_after_missed_precheck():
 
     mock_hash.assert_awaited_once_with("Tr0ub4dor3a")
     mock_repo.create_user.assert_awaited_once()
+
+
+# ── logout-others (explicit session revocation) ────────────────────────────
+
+_LOGOUT_OTHERS_JWT_SECRET = "test-secret-for-logout-others-tests-min32-chars"
+
+
+@pytest.fixture
+def make_auth_client(tmp_path):
+    """Give each Gateway test a fresh SQLite database, shared by its clients."""
+    import asyncio
+
+    from app.gateway import deps
+    from app.gateway.auth.config import AuthConfig, set_auth_config
+    from deerflow.persistence.engine import close_engine, init_engine
+
+    set_auth_config(AuthConfig(jwt_secret=_LOGOUT_OTHERS_JWT_SECRET))
+    url = f"sqlite+aiosqlite:///{tmp_path}/logout_others.db"
+    asyncio.run(init_engine("sqlite", url=url, sqlite_dir=str(tmp_path)))
+    deps._cached_local_provider = None
+    deps._cached_repo = None
+
+    def make_client(**kwargs) -> TestClient:
+        from app.gateway.app import create_app
+
+        return TestClient(create_app(), **kwargs)
+
+    try:
+        yield make_client
+    finally:
+        deps._cached_local_provider = None
+        deps._cached_repo = None
+        asyncio.run(close_engine())
+
+
+def _unique_logout_email(prefix: str) -> str:
+    return f"{prefix}-{uuid4().hex[:8]}@test.com"
+
+
+def _set_cookie_headers(resp) -> list[str]:
+    return [v for k, v in resp.headers.multi_items() if k.lower() == "set-cookie"]
+
+
+def _register_session(client: TestClient, prefix: str = "logout-others") -> str:
+    email = _unique_logout_email(prefix)
+    resp = client.post("/api/v1/auth/register", json={"email": email, "password": "Tr0ub4dor3a"})
+    assert resp.status_code == 201, resp.text
+    return email
+
+
+def _csrf_headers(client: TestClient) -> dict[str, str]:
+    token = client.cookies.get("csrf_token")
+    assert token, "register/login should set the csrf_token cookie"
+    return {"X-CSRF-Token": token}
+
+
+def test_logout_others_keep_current_invalidates_other_session(make_auth_client):
+    """Two cookies for the same user: caller stays signed in, the other is revoked."""
+    email = _unique_logout_email("keep-current")
+    client_a = make_auth_client()
+    register = client_a.post("/api/v1/auth/register", json={"email": email, "password": "Tr0ub4dor3a"})
+    assert register.status_code == 201, register.text
+
+    client_b = make_auth_client()
+    login_b = client_b.post(
+        "/api/v1/auth/login/local",
+        data={"username": email, "password": "Tr0ub4dor3a"},
+    )
+    assert login_b.status_code == 200, login_b.text
+    other_token = client_b.cookies.get("access_token")
+    assert other_token
+
+    resp = client_a.post(
+        "/api/v1/auth/logout-others",
+        json={"keep_current": True},
+        headers=_csrf_headers(client_a),
+    )
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["message"] == "Other sessions have been signed out"
+
+    me_current = client_a.get("/api/v1/auth/me")
+    assert me_current.status_code == 200
+    assert me_current.json()["email"] == email
+
+    client_b.cookies.set("access_token", other_token)
+    me_other = client_b.get("/api/v1/auth/me")
+    assert me_other.status_code == 401
+    assert "revoked" in str(me_other.json()).lower()
+
+
+def test_logout_others_keep_current_false_signs_out_everywhere(make_auth_client):
+    """keep_current=false bumps token_version and clears the caller's cookies too."""
+    email = _unique_logout_email("everywhere")
+    client_a = make_auth_client()
+    assert client_a.post("/api/v1/auth/register", json={"email": email, "password": "Tr0ub4dor3a"}).status_code == 201
+
+    client_b = make_auth_client()
+    assert (
+        client_b.post(
+            "/api/v1/auth/login/local",
+            data={"username": email, "password": "Tr0ub4dor3a"},
+        ).status_code
+        == 200
+    )
+    other_token = client_b.cookies.get("access_token")
+
+    resp = client_a.post(
+        "/api/v1/auth/logout-others",
+        json={"keep_current": False},
+        headers=_csrf_headers(client_a),
+    )
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["message"] == "Signed out of all sessions"
+
+    set_cookies = _set_cookie_headers(resp)
+    access_cookies = [h for h in set_cookies if "access_token=" in h]
+    csrf_cookies = [h for h in set_cookies if "csrf_token=" in h]
+    preference_cookies = [h for h in set_cookies if "deerflow_session_persistent=" in h]
+    assert access_cookies and "max-age=0" in access_cookies[0].lower()
+    assert csrf_cookies and "max-age=0" in csrf_cookies[0].lower()
+    assert preference_cookies and "max-age=0" in preference_cookies[0].lower()
+
+    assert client_a.get("/api/v1/auth/me").status_code == 401
+    client_b.cookies.set("access_token", other_token)
+    me_other = client_b.get("/api/v1/auth/me")
+    assert me_other.status_code == 401
+    assert "revoked" in str(me_other.json()).lower()
+
+
+def test_logout_others_empty_body_defaults_keep_current_true(make_auth_client):
+    client = make_auth_client()
+    _register_session(client, "default-keep")
+    resp = client.post("/api/v1/auth/logout-others", json={}, headers=_csrf_headers(client))
+    assert resp.status_code == 200, resp.text
+    assert client.get("/api/v1/auth/me").status_code == 200
+
+
+def test_logout_others_requires_csrf(make_auth_client):
+    """Unlike public /logout, logout-others rejects missing or wrong CSRF."""
+    client = make_auth_client()
+    _register_session(client, "csrf")
+    csrf = client.cookies.get("csrf_token")
+
+    missing = client.post("/api/v1/auth/logout-others", json={"keep_current": True})
+    assert missing.status_code == 403
+    assert "csrf" in missing.json()["detail"].lower()
+
+    wrong = client.post(
+        "/api/v1/auth/logout-others",
+        json={"keep_current": True},
+        headers={"X-CSRF-Token": "not-the-cookie-value"},
+    )
+    assert wrong.status_code == 403
+    assert "csrf" in wrong.json()["detail"].lower()
+
+    # Public /logout remains CSRF-exempt.
+    assert client.post("/api/v1/auth/logout").status_code == 200
+    assert csrf  # the pair existed; logout-others was what required it
+
+
+def test_logout_others_persists_token_version(make_auth_client):
+    import asyncio
+
+    from app.gateway.deps import get_local_provider
+
+    client = make_auth_client()
+    email = _register_session(client, "persist-ver")
+    me = client.get("/api/v1/auth/me")
+    assert me.status_code == 200
+    user_id = me.json()["id"]
+
+    before = asyncio.run(get_local_provider().get_user(user_id))
+    assert before is not None
+    assert before.token_version == 0
+
+    resp = client.post(
+        "/api/v1/auth/logout-others",
+        json={"keep_current": True},
+        headers=_csrf_headers(client),
+    )
+    assert resp.status_code == 200, resp.text
+
+    after = asyncio.run(get_local_provider().get_user(user_id))
+    assert after is not None
+    assert after.token_version == before.token_version + 1
+    assert after.email == email
+
+
+def test_logout_others_allows_sso_user(make_auth_client):
+    import asyncio
+
+    from app.gateway.auth import create_access_token
+    from app.gateway.csrf_middleware import CSRF_COOKIE_NAME, CSRF_HEADER_NAME, generate_csrf_token
+    from app.gateway.deps import get_local_provider
+
+    client = make_auth_client()
+    email = _unique_logout_email("sso")
+    user = asyncio.run(get_local_provider().create_oauth_user(email=email, oauth_provider="google", oauth_id="sub-logout-others"))
+    assert user.password_hash is None
+
+    token = create_access_token(str(user.id), token_version=user.token_version)
+    csrf = generate_csrf_token()
+    client.cookies.set("access_token", token)
+    client.cookies.set(CSRF_COOKIE_NAME, csrf)
+
+    resp = client.post(
+        "/api/v1/auth/logout-others",
+        json={"keep_current": True},
+        headers={CSRF_HEADER_NAME: csrf},
+    )
+    assert resp.status_code == 200, resp.text
+    assert client.get("/api/v1/auth/me").status_code == 200
+    after = asyncio.run(get_local_provider().get_user(str(user.id)))
+    assert after is not None
+    assert after.token_version == user.token_version + 1
+
+
+def test_logout_others_rejects_pat(make_auth_client):
+    """A valid PAT is 403 on logout-others (middleware default-deny, then session guard)."""
+    import asyncio
+
+    from app.gateway.auth.pat import generate_pat_token, pat_token_digest
+    from deerflow.persistence.engine import get_session_factory
+    from deerflow.persistence.personal_access_tokens import PersonalAccessTokenRepository
+
+    client = make_auth_client()
+    _register_session(client, "pat")
+    user_id = client.get("/api/v1/auth/me").json()["id"]
+    factory = get_session_factory()
+    assert factory is not None
+    repo = PersonalAccessTokenRepository(factory)
+    client.app.state.pat_repo = repo
+    token = generate_pat_token()
+    asyncio.run(
+        repo.create(
+            user_id=user_id,
+            name="ci",
+            scopes=["runs:read", "threads:read"],
+            token_digest=pat_token_digest(token),
+            expires_at=None,
+        )
+    )
+    client.cookies.clear()
+    resp = client.post(
+        "/api/v1/auth/logout-others",
+        json={"keep_current": True},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert resp.status_code == 403
+    assert "pat" in str(resp.json()["detail"]).lower()
+
+
+def test_logout_others_rejects_auth_disabled(make_auth_client, monkeypatch):
+    monkeypatch.setenv("DEER_FLOW_AUTH_DISABLED", "1")
+    monkeypatch.delenv("DEER_FLOW_ENV", raising=False)
+    monkeypatch.delenv("ENVIRONMENT", raising=False)
+    client = make_auth_client()
+    resp = client.post("/api/v1/auth/logout-others", json={"keep_current": True})
+    assert resp.status_code == 400
+    detail = resp.json()["detail"]
+    assert detail["code"] == "invalid_credentials"
+    assert "AUTH_DISABLED" in detail["message"]

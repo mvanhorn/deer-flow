@@ -3147,6 +3147,18 @@ export const enUS: Translations = {
       updating: "Updating...",
       updatePassword: "Update Password",
       signOut: "Sign Out",
+      sessionsTitle: "Sessions",
+      sessionsDescription:
+        "Sign out of other browsers and devices without changing your password. Personal access tokens stay valid.",
+      signOutOthers: "Sign out of other sessions",
+      signOutOthersConfirmTitle: "Sign out of other sessions?",
+      signOutOthersConfirmDescription:
+        "Other browsers and devices will be signed out immediately. You will stay signed in here.",
+      signOutOthersSuccess: "Other sessions have been signed out.",
+      signOutEverywhere: "Sign out everywhere",
+      signOutEverywhereConfirmTitle: "Sign out everywhere?",
+      signOutEverywhereConfirmDescription:
+        "This browser and every other session will be signed out.",
     },
     acknowledge: {
       emptyTitle: "Acknowledgements",

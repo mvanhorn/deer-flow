@@ -148,6 +148,12 @@ class ChangePasswordRequest(BaseModel):
     _strong_password = field_validator("new_password")(classmethod(lambda cls, v: _validate_strong_password(v)))
 
 
+class LogoutOthersRequest(BaseModel):
+    """Request model for explicit browser-session revocation."""
+
+    keep_current: bool = True
+
+
 class MessageResponse(BaseModel):
     """Generic message response."""
 
@@ -525,6 +531,49 @@ async def logout(request: Request, response: Response):
     return MessageResponse(message="Successfully logged out")
 
 
+@router.post("/logout-others", response_model=MessageResponse)
+async def logout_others(request: Request, response: Response, body: LogoutOthersRequest):
+    """Revoke other browser sessions by incrementing ``token_version``.
+
+    Unlike ``/logout``, this invalidates every JWT whose ``ver`` claim no
+    longer matches. ``keep_current=true`` (the default) reissues cookies for
+    the caller so this browser stays signed in. ``keep_current=false`` also
+    clears the caller's cookies. Personal access tokens are not revoked.
+    """
+    from app.gateway.auth_disabled import AUTH_SOURCE_AUTH_DISABLED
+
+    user = await get_current_user_from_request(request)
+
+    if getattr(request.state, "auth_source", None) == AUTH_SOURCE_AUTH_DISABLED:
+        # Same family as change-password: auth-disabled mode has no real
+        # sessions to revoke, and the synthetic user is not a persisted row.
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=AuthErrorResponse(
+                code=AuthErrorCode.INVALID_CREDENTIALS,
+                message="Signing out of other sessions is not available when DEER_FLOW_AUTH_DISABLED=1.",
+            ).model_dump(),
+        )
+
+    require_session_source(request)
+
+    user.token_version += 1
+    await get_local_provider().update_user(user)
+
+    if body.keep_current:
+        token = create_access_token(str(user.id), token_version=user.token_version)
+        _set_session_cookie(response, token, request)
+        _set_csrf_cookie(response, request)
+        return MessageResponse(message="Other sessions have been signed out")
+
+    is_https = is_secure_request(request)
+    response.delete_cookie(key=ACCESS_TOKEN_COOKIE_NAME, secure=is_https, samesite="lax")
+    response.delete_cookie(key=CSRF_COOKIE_NAME, secure=is_https, samesite="strict")
+    response.delete_cookie(key=SESSION_PERSISTENCE_COOKIE_NAME, secure=is_https, samesite="lax")
+    setattr(request.state, SKIP_AUTH_CSRF_COOKIE_STATE_ATTR, True)
+    return MessageResponse(message="Signed out of all sessions")
+
+
 @router.post("/change-password", response_model=MessageResponse)
 async def change_password(request: Request, response: Response, body: ChangePasswordRequest):
     """Change password for the currently authenticated user.
@@ -625,9 +674,10 @@ async def get_me(request: Request):
 def require_session_source(request: Request) -> None:
     """Reject non-session credentials from auth-state-altering routes.
 
-    PAT-authenticated callers must not manage PATs or change passwords
-    (#4849 point 6): a leaked automation token could otherwise mint fresh
-    long-lived credentials or lock out the human owner.
+    PAT-authenticated callers must not manage PATs, change passwords, or
+    revoke browser sessions (#4849 point 6): a leaked automation token
+    could otherwise mint fresh long-lived credentials or lock out the
+    human owner.
     """
     from app.gateway.auth_disabled import AUTH_SOURCE_SESSION
 

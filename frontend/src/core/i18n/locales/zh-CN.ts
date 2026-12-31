@@ -2951,6 +2951,18 @@ export const zhCN: Translations = {
       updating: "更新中...",
       updatePassword: "修改密码",
       signOut: "退出登录",
+      sessionsTitle: "会话",
+      sessionsDescription:
+        "无需修改密码即可退出其他浏览器和设备上的登录。个人访问令牌不受影响。",
+      signOutOthers: "退出其他会话",
+      signOutOthersConfirmTitle: "退出其他会话？",
+      signOutOthersConfirmDescription:
+        "其他浏览器和设备将立即退出登录。当前设备保持登录。",
+      signOutOthersSuccess: "已退出其他会话。",
+      signOutEverywhere: "退出所有会话",
+      signOutEverywhereConfirmTitle: "退出所有会话？",
+      signOutEverywhereConfirmDescription:
+        "当前浏览器以及其他所有会话都将退出登录。",
     },
     acknowledge: {
       emptyTitle: "致谢",

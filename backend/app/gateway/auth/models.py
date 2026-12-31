@@ -33,7 +33,10 @@ class User(BaseModel):
 
     # Auth lifecycle
     needs_setup: bool = Field(default=False, description="True when a reset account must complete setup")
-    token_version: int = Field(default=0, description="Incremented on password change to invalidate old JWTs")
+    token_version: int = Field(
+        default=0,
+        description="Incremented on password change, admin reset, or explicit session revocation to invalidate old JWTs",
+    )
     # Account lifecycle (RFC #4063 / #3462 gap 3): a disabled account is
     # rejected at every authentication surface; the row (credentials, role,
     # OAuth linkage) is retained so re-enabling restores what was suspended.

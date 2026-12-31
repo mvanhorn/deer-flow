@@ -57,6 +57,7 @@ def test_public_paths(path: str):
         "/api/threads/123/runs",
         "/api/v1/auth/me",
         "/api/v1/auth/change-password",
+        "/api/v1/auth/logout-others",
     ],
 )
 def test_protected_paths(path: str):
@@ -85,6 +86,7 @@ def test_public_auth_paths_with_trailing_slash(path: str):
         "/api/models/",
         "/api/v1/auth/me/",
         "/api/v1/auth/change-password/",
+        "/api/v1/auth/logout-others/",
     ],
 )
 def test_protected_paths_with_trailing_slash(path: str):

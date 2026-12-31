@@ -1695,26 +1695,47 @@ curl -s -w "%{http_code}" -o /dev/null \
 
 **预期：** Case 1-3 全部 403。Case 4 应 403（旧 CSRF 与新 cookie 不匹配）。
 
-#### 7.5.3 Token Replay（登出后旧 token 重放）
+#### 7.5.3 Token Replay（登出后旧 token 重放 vs 显式撤销其他会话）
+
+`POST /api/v1/auth/logout` 只清当前浏览器 cookie，不 bump `token_version`。这是有意的：从一台设备退出不应踢掉其他设备。旧 JWT 在过期前仍可通过手工注入通过 `/auth/me`。要立即作废其他浏览器会话，使用 `POST /api/v1/auth/logout-others`（session + CSRF；不撤销 PAT）。
 
 ```bash
-# 登录，保存 cookie
+# ── /logout 只清当前 cookie ──────────────────────────────────────
 curl -s -X POST $BASE/api/v1/auth/login/local \
   -d "username=admin@example.com&password=正确密码" -c cookies.txt
-
-# 提取 access_token 值
 TOKEN=$(grep access_token cookies.txt | awk '{print $NF}')
-
-# 登出
 curl -s -X POST $BASE/api/v1/auth/logout -b cookies.txt
-
-# 手工注入旧 token（模拟攻击者窃取了 token）
 curl -s -w "%{http_code}" -o /dev/null \
   $BASE/api/v1/auth/me --cookie "access_token=$TOKEN"
+# 预期: 200（/logout 不 bump token_version）
+
+# ── /logout-others keep_current=true：当前 session 有效，其他 cookie 401 ──
+curl -s -X POST $BASE/api/v1/auth/login/local \
+  -d "username=admin@example.com&password=正确密码" -c cookies_a.txt
+curl -s -X POST $BASE/api/v1/auth/login/local \
+  -d "username=admin@example.com&password=正确密码" -c cookies_b.txt
+CSRF=$(grep csrf_token cookies_a.txt | awk '{print $NF}')
+curl -s -X POST $BASE/api/v1/auth/logout-others \
+  -b cookies_a.txt -c cookies_a.txt \
+  -H "Content-Type: application/json" \
+  -H "X-CSRF-Token: $CSRF" \
+  -d '{"keep_current": true}'
+curl -s -w "A: %{http_code}\n" -o /dev/null $BASE/api/v1/auth/me -b cookies_a.txt
+# 预期: 200
+curl -s -w "B: %{http_code}\n" -o /dev/null $BASE/api/v1/auth/me -b cookies_b.txt
+# 预期: 401（token_version 不匹配 / revoked）
+
+# ── /logout-others keep_current=false：调用方 cookie 被清除，其他 401 ──
+CSRF=$(grep csrf_token cookies_a.txt | awk '{print $NF}')
+curl -s -D - -X POST $BASE/api/v1/auth/logout-others \
+  -b cookies_a.txt \
+  -H "Content-Type: application/json" \
+  -H "X-CSRF-Token: $CSRF" \
+  -d '{"keep_current": false}' | grep -i set-cookie
+# 预期: access_token / csrf_token / deerflow_session_persistent 均为 Max-Age=0
 ```
 
-**预期：** 200（已知限制：登出只清客户端 cookie，不 bump `token_version`。旧 token 在过期前仍有效）。
-**安全备注：** 如需严格防重放，需在登出时 `token_version += 1`。当前设计选择不做，因为成本是所有设备的 session 全部失效。
+**预期：** `/logout` 后旧 token 仍 200。`/logout-others` 后其他 cookie 401（`revoked`）；`keep_current=true` 时当前 `/me` 仍 200，`keep_current=false` 时调用方 cookie 被清除。缺少或错误 CSRF 返回 403（与 public `/logout` 不同）。PAT Bearer 返回 403。`AUTH_DISABLED` 返回 400。SSO 用户（`password_hash` 为空）返回 200。`token_version` 持久化 +1。
 
 #### 7.5.4 跨站强制登出
 

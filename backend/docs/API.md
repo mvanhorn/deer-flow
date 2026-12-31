@@ -2271,7 +2271,8 @@ DeerFlow enforces authentication for all non-public HTTP routes. Public routes a
 - `POST /api/v1/auth/initialize` creates the first admin account when no admin exists.
 - `POST /api/v1/auth/login/local` logs in with email/password and sets an HttpOnly `access_token` cookie.
 - `POST /api/v1/auth/register` creates a regular `user` account and sets the session cookie.
-- `POST /api/v1/auth/logout` clears the session cookie.
+- `POST /api/v1/auth/logout` clears the session cookie. It does not increment `token_version`; other browser sessions stay valid until they expire.
+- `POST /api/v1/auth/logout-others` increments `token_version` so other browser JWTs fail verification immediately. Body `{ "keep_current": true }` (default) reissues `access_token` and CSRF cookies for the caller; `{ "keep_current": false }` also clears the caller's cookies. Requires an interactive session and CSRF (PAT → 403, `AUTH_DISABLED` → 400). Works for SSO/OAuth users. Does not revoke personal access tokens.
 - `GET /api/v1/auth/setup-status` reports whether the first admin still needs to be created.
 
 The authenticated auth endpoints are:
@@ -2279,7 +2280,7 @@ The authenticated auth endpoints are:
 - `GET /api/v1/auth/me` returns the current user.
 - `POST /api/v1/auth/change-password` changes password, optionally changes email during setup, increments `token_version`, and reissues the cookie. A `new_email` that another account already uses returns `400` `email_already_exists`, including an address registered while the request runs, and changes nothing.
 
-Protected state-changing requests also require the CSRF double-submit token: send the `csrf_token` cookie value as the `X-CSRF-Token` header. Login/register/initialize/logout are bootstrap auth endpoints: they are exempt from the double-submit token but still reject hostile browser `Origin` headers.
+Protected state-changing requests also require the CSRF double-submit token: send the `csrf_token` cookie value as the `X-CSRF-Token` header. Login/register/initialize/logout are bootstrap auth endpoints: they are exempt from the double-submit token but still reject hostile browser `Origin` headers. `POST /api/v1/auth/logout-others` is not a bootstrap endpoint and requires the CSRF header.
 
 User isolation is enforced from the authenticated user context:
 

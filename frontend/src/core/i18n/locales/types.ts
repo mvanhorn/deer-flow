@@ -2595,6 +2595,15 @@ export interface Translations {
       updating: string;
       updatePassword: string;
       signOut: string;
+      sessionsTitle: string;
+      sessionsDescription: string;
+      signOutOthers: string;
+      signOutOthersConfirmTitle: string;
+      signOutOthersConfirmDescription: string;
+      signOutOthersSuccess: string;
+      signOutEverywhere: string;
+      signOutEverywhereConfirmTitle: string;
+      signOutEverywhereConfirmDescription: string;
     };
     acknowledge: {
       emptyTitle: string;

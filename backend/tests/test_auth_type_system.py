@@ -116,6 +116,13 @@ def test_csrf_does_not_exempt_me():
     assert is_auth_endpoint(req) is False
 
 
+def test_csrf_does_not_exempt_logout_others():
+    """logout-others is an authenticated mutation, unlike public /logout."""
+    req = _FakeRequest("/api/v1/auth/logout-others")
+    assert is_auth_endpoint(req) is False
+    assert should_check_csrf(req) is True
+
+
 def test_csrf_skips_get_requests():
     req = _FakeRequest("/api/v1/auth/me", method="GET")
     assert should_check_csrf(req) is False

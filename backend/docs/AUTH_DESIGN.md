@@ -31,7 +31,7 @@ graph TB
   Browser["Browser — access_token cookie and csrf_token cookie"]:::actor
   AuthMiddleware["AuthMiddleware — strict session gate"]:::api
   CSRFMiddleware["CSRFMiddleware — double-submit token and Origin check"]:::api
-  AuthRoutes["Auth routes — initialize login register logout me change-password"]:::api
+  AuthRoutes["Auth routes — initialize login register logout logout-others me change-password"]:::api
   UserContext["Current user ContextVar — request-scoped identity"]:::state
   Repositories["Repositories — AUTO resolves user_id from context"]:::state
   Files["Filesystem — users/{user_id}/threads/{thread_id}/user-data"]:::data
@@ -57,7 +57,7 @@ graph TB
 | `password_hash` | bcrypt hash，OAuth 用户可为空 |
 | `system_role` | `admin` 或 `user` |
 | `needs_setup` | reset 后要求用户完成邮箱 / 密码设置 |
-| `token_version` | 改密码或 reset 时递增，用于废弃旧 JWT |
+| `token_version` | 改密码、reset 或显式撤销其他会话时递增，用于废弃旧 JWT |
 
 ### 运行时身份
 
@@ -140,6 +140,19 @@ enum UserScope:
 
 命令行只输出凭据文件路径，不输出明文密码。
 
+### 登出与撤销其他会话
+
+`POST /api/v1/auth/logout` 只清除当前浏览器的 `access_token` / `csrf_token` / `deerflow_session_persistent` cookie，**不**递增 `token_version`。其他设备上尚未过期的 cookie 仍然有效。这是有意的：从一台设备退出不应踢掉其他设备。
+
+`POST /api/v1/auth/logout-others` 是显式的浏览器会话撤销（需要已登录 session + CSRF；PAT 返回 403；`AUTH_DISABLED` 返回 400）：
+
+- 递增 `token_version` 并 `update_user`，使其他浏览器 cookie 的 `ver` 立即校验失败（401）。
+- `keep_current: true`（默认）：为当前 session 重新签发 `access_token` 与 CSRF cookie，调用方保持登录。
+- `keep_current: false`：同时清除调用方的 cookie（“全部退出”）。
+- 适用于 SSO/OAuth 用户（`password_hash` 为空）。不撤销 PAT。
+
+前端入口在 Settings → Account。SSO 用户无法改密码，因此这是他们撤销其他浏览器会话的路径。
+
 ## HTTP 认证边界
 
 `AuthMiddleware` 是 fail-closed（默认拒绝）的全局认证门。
@@ -181,7 +194,7 @@ DeerFlow 使用 Double Submit Cookie：
 - `DELETE`
 - `PATCH`
 
-auth bootstrap 端点（login/register/initialize/logout）不要求 double-submit token，因为首次调用时浏览器还没有 token；但这些端点会校验 browser `Origin`，拒绝 hostile Origin，避免 login CSRF / session fixation。
+auth bootstrap 端点（login/register/initialize/logout）不要求 double-submit token，因为首次调用时浏览器还没有 token；但这些端点会校验 browser `Origin`，拒绝 hostile Origin，避免 login CSRF / session fixation。`POST /api/v1/auth/logout-others` 不是 bootstrap 端点：它要求有效 session 和 CSRF double-submit token。
 
 ## 用户隔离
 
@@ -431,7 +444,7 @@ thread 归属读取 Gateway 所配置数据库（`config.yaml` 的 `database`）
 
 - JWT 只在 HttpOnly cookie 中传输，不出现在响应 JSON。
 - 任何非 public HTTP 路由都不能只靠“cookie 存在”放行，必须严格验证 JWT。
-- `token_version` 不匹配必须拒绝，保证改密码 / reset 后旧 session 失效。
+- `token_version` 不匹配必须拒绝，保证改密码、reset 或显式撤销其他会话后旧 session 失效。
 - 客户端 metadata 中的 `user_id` / `owner_id` 必须剥离。
 - repository 默认 `AUTO` 必须从当前用户上下文解析，不能静默退化成全局查询。
 - 只有迁移脚本和 admin CLI 可以显式传 `user_id=None` 绕过隔离。
@@ -455,7 +468,7 @@ thread 归属读取 Gateway 所配置数据库（`config.yaml` 的 `database`）
 |---|---|
 | `app/gateway/auth_middleware.py` | 全局认证门、JWT 严格验证、写入 user context |
 | `app/gateway/csrf_middleware.py` | CSRF double-submit 和 auth Origin 校验 |
-| `app/gateway/routers/auth.py` | initialize/login/register/logout/me/change-password + SSO OIDC 端点（providers/oauth/callback） |
+| `app/gateway/routers/auth.py` | initialize/login/register/logout/logout-others/me/change-password + SSO OIDC 端点（providers/oauth/callback） |
 | `app/gateway/auth/jwt.py` | JWT 创建与解析 |
 | `app/gateway/auth/oidc.py` | OIDC 核心服务：discovery、token exchange、ID token 验证、userinfo |
 | `app/gateway/auth/oidc_state.py` | OIDC state 管理：signed cookie 存储 state/nonce/code_verifier |

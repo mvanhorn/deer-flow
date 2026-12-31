@@ -41,6 +41,10 @@ class _FakeProvider:
     async def get_user(self, user_id: str):
         return self._users.get(str(user_id))
 
+    async def update_user(self, user):
+        self._users[str(user.id)] = user
+        return user
+
 
 def _fake_user(user_id: str = "user-1", *, system_role: str = "user"):
     return SimpleNamespace(
@@ -420,6 +424,35 @@ def test_pat_cannot_change_password(client):
     # before the route-level session-only guard gets a chance; the 403 is the
     # security property either way.
     assert "pat" in response.json()["detail"].lower()
+
+
+def test_pat_cannot_logout_others(client):
+    created = _create_pat(client)
+    client.cookies.clear()
+    response = client.post(
+        "/api/v1/auth/logout-others",
+        json={"keep_current": True},
+        headers={"Authorization": f"Bearer {created['token']}"},
+    )
+    assert response.status_code == 403
+    assert "pat" in response.json()["detail"].lower()
+
+
+def test_logout_others_does_not_revoke_pats(client):
+    created = _create_pat(client)
+    csrf = client.cookies.get("csrf_token")
+    response = client.post(
+        "/api/v1/auth/logout-others",
+        json={"keep_current": True},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert response.status_code == 200, response.text
+    assert client.get("/api/v1/auth/me").status_code == 200
+
+    client.cookies.clear()
+    pat_whoami = client.get("/api/threads/whoami", headers={"Authorization": f"Bearer {created['token']}"})
+    assert pat_whoami.status_code == 200
+    assert pat_whoami.json() == {"user_id": "user-1", "auth_source": AUTH_SOURCE_PAT}
 
 
 def test_successful_pat_auth_stamps_last_used(client, pat_env):
